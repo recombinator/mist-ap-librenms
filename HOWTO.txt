@@ -1,0 +1,182 @@
+==========================================================================
+mist_to_librenms.py  -  How-to
+==========================================================================
+
+WHAT IT DOES
+--------------------------------------------------------------------------
+Pulls all Access Points from one or more Mist sites (name + IP) and adds
+them to your LibreNMS instance as "ping-only" devices (SNMP disabled).
+
+Devices are added to LibreNMS using their IP address (so LibreNMS polls
+them by IP and doesn't depend on DNS). The Mist AP name is written to the
+sysName and display fields so the UI still shows the human-readable name.
+
+Workflow on every run:
+  1. Installs the `requests` Python package if it isn't already installed.
+  2. Prompts you for all Mist + LibreNMS credentials/URLs.
+  3. Lists every site in your Mist org and lets you pick one or more.
+  4. Fetches the APs for each selected site (name, IP, MAC, model).
+  5. Prints a summary table of what will be added.
+  6. POSTs each AP to LibreNMS with snmp_disable=true, os=ping.
+
+APs without a reported IP (e.g. offline APs) are skipped with a message.
+Existing devices (matched by IP) are detected and skipped, so it is safe
+to re-run.
+
+
+REQUIREMENTS
+--------------------------------------------------------------------------
+- Python 3.9 or newer
+- Internet access from the machine running the script to:
+    * Mist cloud (default: https://api.eu.mist.com)
+    * Your LibreNMS instance
+- A Mist API token with read access to the org
+- The Mist organisation ID (UUID)
+- A LibreNMS API token with write access (/api/v0/devices POST)
+
+The `requests` package is installed automatically; nothing else to install.
+
+
+HOW TO GET THE REQUIRED IDs / TOKENS
+--------------------------------------------------------------------------
+Mist API token:
+    Mist dashboard -> top-right user menu -> "My Account" -> "API Tokens"
+    -> "Create Token". Copy the token value immediately (shown only once).
+
+Mist Organisation ID:
+    Mist dashboard -> Organization -> Settings. The Org ID is shown at the
+    top of the page (UUID format, e.g. 203d3d02-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
+
+Mist API base URL:
+    EU tenants:     https://api.eu.mist.com   (default)
+    Global/US:      https://api.mist.com
+    APAC:           https://api.ac2.mist.com
+    Gov:            https://api.gc1.mist.com
+    (Press Enter at the prompt to accept the EU default.)
+
+LibreNMS API token:
+    LibreNMS UI -> your user icon -> "API" -> "API Access" -> "Create API
+    access token". Copy the token.
+
+LibreNMS base URL:
+    Whatever URL you use in the browser, without a trailing slash, e.g.
+    https://librenms.whatever.com
+
+
+HOW TO RUN
+--------------------------------------------------------------------------
+From a terminal in this folder:
+
+    python3 mist_to_librenms.py
+
+The script will:
+  - Install requests if missing (may ask for your sudo/user password on
+    some Linux distros; if it fails with "externally managed environment"
+    it will retry with --break-system-packages automatically).
+  - Ask for Mist URL, Mist token, Mist org ID, LibreNMS URL, LibreNMS
+    token, and whether to verify TLS.
+  - Show the list of sites and wait for your selection.
+
+Tokens are read with getpass, so they are NOT echoed to the screen or
+stored in shell history.
+
+
+SITE SELECTION SYNTAX
+--------------------------------------------------------------------------
+After the site list appears, enter:
+    3               -> just site #3
+    1,4,7           -> sites 1, 4 and 7
+    2-6             -> sites 2 through 6 (inclusive)
+    1,3-5,9         -> mix of lists and ranges
+    all             -> every site in the org
+    q               -> quit without doing anything
+
+
+COMMAND-LINE FLAGS
+--------------------------------------------------------------------------
+--dry-run
+    Do everything up to (and including) the summary table, but do NOT
+    push anything to LibreNMS. Use this the first time to verify what
+    would be registered.
+
+--all-sites
+    Skip the site picker and process every site in the org.
+
+-h / --help
+    Show the usage summary.
+
+Examples:
+    python3 mist_to_librenms.py --dry-run
+    python3 mist_to_librenms.py --all-sites
+
+
+WHAT GETS SENT TO LIBRENMS
+--------------------------------------------------------------------------
+For every AP that doesn't already exist, the script POSTs to
+    <LIBRENMS_URL>/api/v0/devices
+with this JSON body:
+
+    {
+      "hostname": "<AP IP address>",
+      "display":  "<Mist AP name>",
+      "sysName":  "<Mist AP name>",
+      "snmp_disable": true,
+      "hardware":     "Access Point",
+      "os":           "ping",
+      "type":         "wireless",
+      "force_add":    true
+    }
+
+Immediately after a successful create, the script also issues a PATCH:
+    PATCH <LIBRENMS_URL>/api/v0/devices/<ip>
+    body: { "field": "type", "data": "wireless" }
+This guarantees the Device Type column shows "wireless", even on
+LibreNMS versions that ignore the `type` field in the POST body.
+
+- hostname is the IP address, so LibreNMS polls by IP.
+- sysName holds the Mist AP name (as requested).
+- display mirrors sysName so the UI shows the friendly name instead of
+  just the IP.
+- snmp_disable=true + os=ping makes LibreNMS treat the device as
+  ping-only.
+- type=wireless sets the Device Type column to Wireless.
+- force_add=true skips the initial ICMP pre-check at add time, which is
+  useful if the AP is briefly offline when you run the script.
+
+
+SAFE TO RE-RUN?
+--------------------------------------------------------------------------
+Yes. Before adding each AP, the script does a GET
+    /api/v0/devices/<ip>
+and skips the device if it already exists. You can re-run after adding
+new APs without creating duplicates.
+
+
+TROUBLESHOOTING
+--------------------------------------------------------------------------
+"Mist API 401" on the first call
+    -> The Mist token is wrong, expired, or for the wrong region.
+       Verify the token and that the base URL matches the region where
+       the org actually lives.
+
+"Mist API 403"
+    -> The token user/role lacks read access to the org or its sites.
+
+"HTTP 500 device already exists"
+    -> Rare race: another process just added it. Re-run; it'll be skipped.
+
+TLS errors against LibreNMS (self-signed cert)
+    -> At the "Verify TLS certificate?" prompt, answer n/no.
+
+"externally managed environment" during pip install
+    -> The script auto-retries with --break-system-packages, so this
+       should resolve itself. If it doesn't, install requests manually:
+           pip install --user requests
+       then run the script again.
+
+
+FILES IN THIS FOLDER
+--------------------------------------------------------------------------
+mist_to_librenms.py   The script.
+HOWTO.txt             This file.
+==========================================================================
